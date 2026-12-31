@@ -1,0 +1,19 @@
+# Build output
+bin/
+obj/
+.vs/
+
+# Visual Studio / MSBuild user files
+*.user
+*.suo
+*.pdb
+
+# Release artifacts and signatures
+*.sig
+*.zip
+
+# Signing keys and certificates — NEVER commit these
+*-signing-key.xml
+*.pem
+*.key
+*.pfx
