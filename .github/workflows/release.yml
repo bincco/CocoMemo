@@ -166,5 +166,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
           }
 
-          gh release view $tag -R $repo --json tagName,isLatest,assets --jq '{tag: .tagName, latest: .isLatest, assets: [.assets[].name]}'
+          gh release view $tag -R $repo --json tagName,isDraft,isPrerelease,assets --jq '{tag: .tagName, draft: .isDraft, prerelease: .isPrerelease, assets: [.assets[].name]}'
           if ($LASTEXITCODE -ne 0) { throw "Could not read back the published release." }
+          $latestTag = gh release list -R $repo --limit 100 --json tagName,isLatest --jq '[.[] | select(.isLatest)][0].tagName'
+          if ($LASTEXITCODE -ne 0) { throw "Could not read back the latest release." }
+          Write-Host "Latest release: $latestTag"
+          if ($latestTag -ne $tag) { Write-Warning "Release $tag is published but is not the Latest release ($latestTag)." }
