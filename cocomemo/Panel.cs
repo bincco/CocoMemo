@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace CocoMemo
@@ -13,6 +14,7 @@ namespace CocoMemo
         public DateTime LastKey = DateTime.MinValue;
         public Action Changed, CloseRequested, LockRequested;
         public Action<ContextMenuStrip> MenuShown;
+        public Action<Control, Point> ShowContext;   // right-click on header / toolbar / status bar
         public Action<Memo, string> ResultChosen;
         public List<Memo> All;
         public bool Floating;                  // true for a detached sticker
@@ -41,11 +43,24 @@ namespace CocoMemo
         {
             Size = new Size(S(290), S(310));
             header.Dock = DockStyle.Top; header.Height = S(34);
-            header.Paint += (s, e) =>
+            header.Paint += PaintHeader;
+            tools.Paint += delegate(object s, PaintEventArgs e)
             {
-                int c = Memo == null ? 0 : Memo.Color;
-                using (var b = new System.Drawing.Drawing2D.LinearGradientBrush(header.ClientRectangle, Theme.From(c), Theme.To(c), 0f))
-                    e.Graphics.FillRectangle(b, header.ClientRectangle);
+                using (var pen = new Pen(Theme.Line(0), 1f))
+                    e.Graphics.DrawLine(pen, 0, tools.Height - 1, tools.Width, tools.Height - 1);
+            };
+            tools.Paint += PaintFramePart;
+            status.Paint += PaintFramePart;
+            body.Paint += PaintFramePart;
+            rows.Paint += delegate(object s, PaintEventArgs e)
+            {
+                if (Theme.Design != Theme.Planner) return;
+                int step = S(26);
+                if (step <= 0) return;
+                int off = ((rows.AutoScrollPosition.Y % step) + step) % step;
+                using (var pen = new Pen(Theme.Line(0), 1f))
+                    for (int yy = off + step - 1; yy < rows.ClientSize.Height; yy += step)
+                        e.Graphics.DrawLine(pen, 0, yy, rows.ClientSize.Width, yy);
             };
             title.BorderStyle = BorderStyle.None;
             title.Font = new Font("맑은 고딕", 10.5f, FontStyle.Bold);
@@ -57,6 +72,18 @@ namespace CocoMemo
             header.MouseDown += (s, e) => { if (Floating && e.Button == MouseButtons.Left) { moving = true; dragAt = e.Location; } };
             header.MouseMove += (s, e) => { if (moving) Location = new Point(Left + e.X - dragAt.X, Top + e.Y - dragAt.Y); };
             header.MouseUp += (s, e) => { if (moving) { moving = false; Moved(); } };
+            header.MouseUp += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right && Memo != null && ShowContext != null) ShowContext(header, Cursor.Position);
+            };
+            tools.MouseUp += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right && Memo != null && ShowContext != null) ShowContext(tools, Cursor.Position);
+            };
+            status.MouseUp += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right && Memo != null && ShowContext != null) ShowContext(status, Cursor.Position);
+            };
             closeBtn.Click += delegate { CloseRequested(); };
             lockBtn.Click += delegate { LockRequested(); };
 
@@ -102,6 +129,77 @@ namespace CocoMemo
             text.Enter += delegate { active = text; };
             flushTimer.Tick += delegate { Flush(false); };
             text.TextChanged += delegate { if (!loading && Memo != null) Defer(text, SaveText); };
+            ApplyTheme();
+        }
+
+        // Header/paper painting for the three design themes.
+        void PaintHeader(object sender, PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            int c = Memo == null ? 0 : Memo.Color;
+            Rectangle hr = header.ClientRectangle;
+            if (Theme.Design == Theme.Glass)
+            {
+                using (var b = new SolidBrush(Color.White)) g.FillRectangle(b, hr);
+            }
+            else if (Theme.Design == Theme.Planner)
+            {
+                using (var b = new SolidBrush(Theme.From(c))) g.FillRectangle(b, hr);
+                // cute semi-transparent masking tape strip at the top center
+                int th = S(11), tw = S(78), tx = (hr.Width - tw) / 2;
+                if (tw > hr.Width - S(10)) tw = Math.Max(S(20), hr.Width - S(10));
+                if (tx < S(5)) tx = S(5);
+                Color tape = Theme.Mix(Theme.Accent(c), Color.FromArgb(250, 240, 205), 0.62f);
+                using (var b = new SolidBrush(Color.FromArgb(150, tape)))
+                    g.FillRectangle(b, tx, 0, tw, th);
+                using (var pen = new Pen(Color.FromArgb(70, 160, 140, 100)))
+                {
+                    g.DrawLine(pen, tx, th - 1, tx + tw - 1, th - 1);
+                    g.DrawLine(pen, tx, 1, tx + tw - 1, 1);
+                }
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var b = new SolidBrush(Theme.From(c)))
+                {
+                    g.FillPolygon(b, new[] { new Point(tx, 0), new Point(tx - S(3), 0), new Point(tx, S(4)) });
+                    g.FillPolygon(b, new[] { new Point(tx + tw, 0), new Point(tx + tw + S(3), 0), new Point(tx + tw, S(4)) });
+                }
+            }
+            else
+            {
+                using (var b = new LinearGradientBrush(hr, Theme.From(c), Theme.To(c), 0f))
+                    g.FillRectangle(b, hr);
+            }
+            using (var pen = new Pen(Theme.Line(c), 1f))
+                g.DrawLine(pen, 0, hr.Height - 1, hr.Width, hr.Height - 1);
+            PaintFramePart(sender, e);
+            if (Theme.Design == Theme.Glass)
+                using (var b = new SolidBrush(Theme.Accent(c)))
+                    g.FillRectangle(b, 0, 0, hr.Width, S(4));
+        }
+
+        // Draw the 1px outer frame of the unfolded memo on top of each section's own background.
+        void PaintFramePart(object sender, PaintEventArgs e)
+        {
+            if (!Theme.Framed) return;
+            var part = sender as Control;
+            if (part == null) return;
+            var g = e.Graphics;
+            g.TranslateTransform(-part.Left, -part.Top);
+            Theme.PaintFrame(g, ClientRectangle, Memo != null ? Memo.Color : 0);
+            g.TranslateTransform(part.Left, part.Top);
+        }
+
+        // Apply the current design theme: glass opacity, header height and colors.
+        public void ApplyTheme()
+        {
+            try { Opacity = Theme.FrameOpacity; } catch { }
+            int hh = Theme.Design == Theme.Planner ? S(46) : S(34);
+            if (header.Height != hh) header.Height = hh;
+            Paint_(Memo != null ? Memo.Color : 0);
+            var old = Region;
+            using (var p = Theme.Note(new Rectangle(0, 0, Width, Height), S(18)))
+                Region = new Region(p);
+            if (old != null) old.Dispose();
         }
 
         FlatBtn AddTool(string label, int w, FontStyle style, Action act)
@@ -203,11 +301,12 @@ namespace CocoMemo
         void Paint_(int color)
         {
             Color paper = Theme.Paper(color);
-            BackColor = body.BackColor = tools.BackColor = status.BackColor = text.BackColor = rows.BackColor = results.BackColor = paper;
-            title.BackColor = Theme.From(color);
-            onTop.BackColor = paper; grip.BackColor = paper; grip.Color_ = color; grip.Invalidate();
+            BackColor = body.BackColor = tools.BackColor = status.BackColor = text.BackColor = rows.BackColor = results.BackColor = query.BackColor = paper;
+            title.BackColor = Theme.Design == Theme.Glass ? Color.White : Theme.From(color);
+            onTop.BackColor = paper; grip.Color_ = color; grip.Invalidate();
             Arrange_();
-            header.Invalidate();
+            header.Invalidate(); tools.Invalidate(); body.Invalidate(); rows.Invalidate();
+            Invalidate();
         }
 
         public void ShowMemo(Memo m, bool locked, string find)
@@ -304,6 +403,11 @@ namespace CocoMemo
                 var item = memo.Items[i];
                 int at = i;
                 var row = new Panel { Bounds = new Rectangle(0, y, width, S(26)), BackColor = rows.BackColor };
+                row.Paint += delegate(object s2, PaintEventArgs pe)
+                {
+                    using (var pen = new Pen(Theme.Line(0), Math.Max(1f, Theme.Scale * 0.8f)))
+                        pe.Graphics.DrawLine(pen, 0, row.Height - 1, row.Width, row.Height - 1);
+                };
                 var check = new CheckBox { Checked = item.Done, Bounds = new Rectangle(0, S(3), S(20), S(20)) };
                 var box = new Rich { Multiline = false, Tag = item, Bounds = new Rectangle(S(22), S(4), width - S(46), S(21)), BackColor = rows.BackColor };
                 var del = new FlatBtn("✕", 20, FontStyle.Regular) { Location = new Point(width - S(22), S(1)), ForeColor = Color.Gray };
@@ -380,16 +484,17 @@ namespace CocoMemo
 
         void Arrange_()
         {
+            int off = Theme.Design == Theme.Planner ? S(10) : 0;   // room for the masking tape
             int x = Width - S(4);
-            closeBtn.Location = new Point(x - closeBtn.Width, S(3));
+            closeBtn.Location = new Point(x - closeBtn.Width, S(3) + off);
             if (!Floating) x -= closeBtn.Width;
-            lockBtn.Location = new Point(x - lockBtn.Width, S(3));
+            lockBtn.Location = new Point(x - lockBtn.Width, S(3) + off);
             if (!Searching) x -= lockBtn.Width;
-            pinBtn.Location = new Point(x - pinBtn.Width, S(3));
+            pinBtn.Location = new Point(x - pinBtn.Width, S(3) + off);
             if (Memo != null && pinBtn.Text.Length > 0) x -= pinBtn.Width;
             int room = x - S(14);
             int wide = Floating ? TextRenderer.MeasureText(title.Text + "  ", title.Font).Width + S(8) : room;
-            title.Bounds = new Rectangle(S(10), S(7), Math.Max(S(50), Math.Min(room, wide)), S(20));
+            title.Bounds = new Rectangle(S(10), S(7) + off, Math.Max(S(50), Math.Min(room, wide)), S(20));
             grip.Location = new Point(Width - grip.Width, Height - grip.Height);
             onTop.Location = new Point(Width - grip.Width - onTop.Width - S(4), Height - S(19));
             grip.BringToFront(); onTop.BringToFront();

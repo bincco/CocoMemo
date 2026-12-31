@@ -43,6 +43,7 @@ namespace CocoMemo
         public App()
         {
             data = Store.Load();
+            Theme.Design = data.Design;
             using (var g = bar.CreateGraphics()) Theme.Scale = g.DpiX / 96f;
 
             panel = new MemoPanel();
@@ -50,6 +51,13 @@ namespace CocoMemo
             panel.Changed = () => { dirtySince = DateTime.Now; bar.Invalidate(); };
             panel.CloseRequested = ClosePanel;
             panel.MenuShown = menu => openMenu = menu;
+            panel.ShowContext = (owner, pt) =>
+            {
+                var menu = new ContextMenuStrip();
+                FillMenu(menu, openSealed == null ? panel.Memo : null);
+                openMenu = menu;
+                menu.Show(pt);
+            };
             panel.LockRequested = () => bar.BeginInvoke((Action)ToggleLock);
             panel.ResultChosen = (m, q) => bar.BeginInvoke((Action)(() =>
             {
@@ -78,6 +86,7 @@ namespace CocoMemo
 
             bar.TopMost = data.BarOnTop;
             bar.Show();
+            try { bar.Opacity = Theme.FrameOpacity; } catch { }
             Arrange();
             SetAutoStart(data.AutoStart);
             data.PurgeTrash(DateTime.Now);
@@ -98,7 +107,10 @@ namespace CocoMemo
             try
             {
                 var bmp = new Bitmap(32, 32);
-                using (var g = Graphics.FromImage(bmp)) Theme.PaintNote(g, new Rectangle(2, 2, 28, 28), 0, 10);
+                int keep = Theme.Design;
+                Theme.Design = Theme.Modern;   // the tray icon always keeps the classic sticky-note look
+                try { using (var g = Graphics.FromImage(bmp)) Theme.PaintNote(g, new Rectangle(2, 2, 28, 28), 0, 10); }
+                finally { Theme.Design = keep; }
                 return Icon.FromHandle(bmp.GetHicon());
             }
             catch { return SystemIcons.Information; }
@@ -170,10 +182,25 @@ namespace CocoMemo
             {
                 Rectangle r = t.Bounds;
                 int color = t.Kind == Kind.Memo ? t.Memo.Color : 0;
-                // Fill past the outline so the cut edges show no background fringe.
-                using (var b = new LinearGradientBrush(new Rectangle(r.X - 2, r.Y - 2, r.Width + 4, r.Height + 4), Theme.From(color), Theme.To(color), 0f))
-                    g.FillRectangle(b, Rectangle.Inflate(r, 1, 1));
-                Theme.PaintNote(g, r, color, S(8));
+                if (Theme.Design == Theme.Glass)
+                {
+                    Theme.PaintNote(g, r, color, S(8));
+                    // slimmer, minimal accent stripe on the inner edge of the tab
+                    Color accent = t.Kind == Kind.Memo ? Theme.Accent(color) : Color.FromArgb(160, 172, 188);
+                    using (var b = new SolidBrush(accent))
+                    {
+                        if (data.Edge == Edge.Top) g.FillRectangle(b, r.X + S(6), r.Bottom - S(4), Math.Max(1, r.Width - S(12)), S(3));
+                        else if (data.Edge == Edge.Left) g.FillRectangle(b, r.Right - S(4), r.Y + S(5), S(3), Math.Max(1, r.Height - S(10)));
+                        else g.FillRectangle(b, r.X + S(1), r.Y + S(5), S(3), Math.Max(1, r.Height - S(10)));
+                    }
+                }
+                else
+                {
+                    // Fill past the outline so the cut edges show no background fringe.
+                    using (var b = new LinearGradientBrush(new Rectangle(r.X - 2, r.Y - 2, r.Width + 4, r.Height + 4), Theme.From(color), Theme.To(color), 0f))
+                        g.FillRectangle(b, Rectangle.Inflate(r, 1, 1));
+                    Theme.PaintNote(g, r, color, S(8));
+                }
                 int cx = r.X + r.Width / 2, cy = r.Y + r.Height / 2;
                 using (var pen = new Pen(Theme.Ink, 1.6f * Theme.Scale))
                 {
@@ -236,6 +263,7 @@ namespace CocoMemo
             else { x = data.Edge == Edge.Left ? bar.Right + S(2) : bar.Left - w - S(2); y = t.Top; }
             panel.Location = new Point(Math.Max(wa.Left, Math.Min(x, wa.Right - w)), Math.Max(wa.Top, Math.Min(y, wa.Bottom - h)));
             if (!panel.Visible) panel.Show();
+            try { panel.Opacity = Theme.FrameOpacity; } catch { }
             outSince = DateTime.MaxValue;
             waitForPointer = false;
         }
@@ -395,6 +423,13 @@ namespace CocoMemo
             var f = new MemoPanel { Floating = true, All = data.Memos };
             f.Changed = () => { dirtySince = DateTime.Now; bar.Invalidate(); };
             f.MenuShown = menu => openMenu = menu;
+            f.ShowContext = (owner, pt) =>
+            {
+                var menu = new ContextMenuStrip();
+                FillMenu(menu, m);
+                openMenu = menu;
+                menu.Show(pt);
+            };
             f.CloseRequested = () => { };                     // Esc does not remove a sticker
             f.PinRequested = () => bar.BeginInvoke((Action)(() => Attach(m)));
             f.LockRequested = () => bar.BeginInvoke((Action)(() => Lock(new List<Memo> { m })));
@@ -409,6 +444,7 @@ namespace CocoMemo
             floats[m] = f;
             f.ShowMemo(m, false, null);
             f.Show();
+            try { f.Opacity = Theme.FrameOpacity; } catch { }
             f.ApplyOnTop();
         }
         void CloseFloat(Memo m)
@@ -558,6 +594,29 @@ namespace CocoMemo
         }
 
         // ---- menus ----
+        // Switch the visual design theme and repaint every open tab, panel and sticker.
+        void ApplyDesign(int d)
+        {
+            if (d < 0 || d >= Theme.DesignNames.Length) d = 0;
+            if (Theme.Design == d && data.Design == d) return;
+            Theme.Design = d;
+            data.Design = d;
+            try { bar.Opacity = Theme.FrameOpacity; } catch { }
+            Arrange();
+            panel.ApplyTheme();
+            if (panel.Visible)
+            {
+                if (panel.Searching) panel.ShowSearch();
+                else if (panel.Memo != null) panel.ShowMemo(panel.Memo, openSealed != null, null);
+            }
+            foreach (var kv in floats)
+            {
+                kv.Value.ApplyTheme();
+                kv.Value.ShowMemo(kv.Key, false, null);
+            }
+            SaveNow();
+        }
+
         void Add(Memo m)
         {
             ClosePanel();
@@ -627,6 +686,15 @@ namespace CocoMemo
                 item.Click += delegate { ClosePanel(); data.Edge = edge; Arrange(); SaveNow(); };
                 menu.Items.Add(item);
             }
+            var design = new ToolStripMenuItem("디자인 테마");
+            for (int k = 0; k < Theme.DesignNames.Length; k++)
+            {
+                int chosen = k;
+                var item = new ToolStripMenuItem(Theme.DesignNames[k]) { Checked = Theme.Design == k };
+                item.Click += delegate { bar.BeginInvoke((Action)(() => ApplyDesign(chosen))); };
+                design.DropDownItems.Add(item);
+            }
+            menu.Items.Add(design);
             menu.Items.Add(new ToolStripSeparator());
             if (data.Trash.Count > 0) menu.Items.Add("휴지통 (" + data.Trash.Count + ")", null, delegate { ClosePanel(); bar.BeginInvoke((Action)ShowTrash); });
             menu.Items.Add("단축키 설정", null, delegate { bar.BeginInvoke((Action)HotkeySettings); });

@@ -43,6 +43,7 @@ namespace CocoMemo
         public string Screen = "";
         public bool AutoStart = true;
         public bool BarOnTop = true;
+        public int Design = 0;                    // 0 모던 포스트잇, 1 윈도우 글래스, 2 미니멀 플래너
         public int TabW = 84, TabH = 23;          // size of the docked tabs
         public int PanelW = 290, PanelH = 310;    // size of the unfolded memo
         public List<Memo> Memos = new List<Memo>();
@@ -69,7 +70,15 @@ namespace CocoMemo
         public static Data Load()
         {
             foreach (var p in new[] { FilePath, FilePath + ".bak", OldPath, OldPath + ".bak" })
-                try { if (File.Exists(p)) return Read(p); }
+                try
+                {
+                    if (File.Exists(p))
+                    {
+                        var loaded = Read(p);
+                        if (loaded.Design < 0 || loaded.Design >= Theme.DesignNames.Length) loaded.Design = 0;
+                        return loaded;
+                    }
+                }
                 catch { try { File.Copy(p, p + ".broken", true); } catch { } }
             var d = new Data();
             d.Memos.Add(new Memo { Title = Guide.Title, Body = Guide.Body });
