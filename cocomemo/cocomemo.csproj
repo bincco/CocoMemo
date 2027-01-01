@@ -5,7 +5,11 @@
     <AssemblyName>cocomemo</AssemblyName>
     <RootNamespace>CocoMemo</RootNamespace>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <ApplicationIcon>cocomemo.ico</ApplicationIcon>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="cocomemo.ico" LogicalName="cocomemo.ico" />
+  </ItemGroup>
   <ItemGroup>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />

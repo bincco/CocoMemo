@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -104,6 +106,18 @@ namespace CocoMemo
 
         static Icon MakeIcon()
         {
+            // The tray icon uses the CocoMemo icon (cocomemo.ico) embedded in the program itself,
+            // so it still works when only cocomemo.exe is shared with someone.
+            Icon embedded = LoadEmbeddedIcon();
+            if (embedded != null) return embedded;
+            // Fall back to the icon attached to cocomemo.exe.
+            try
+            {
+                var exeIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                if (exeIcon != null) return exeIcon;
+            }
+            catch { }
+            // Last resort: draw the classic sticky note.
             try
             {
                 var bmp = new Bitmap(32, 32);
@@ -114,6 +128,46 @@ namespace CocoMemo
                 return Icon.FromHandle(bmp.GetHicon());
             }
             catch { return SystemIcons.Information; }
+        }
+
+        // Loads the multi-size cocomemo.ico (16/24/32/48/64/128/256px) from the assembly resources
+        // and picks the frame that fits the Windows notification area at the current DPI.
+        static Icon LoadEmbeddedIcon()
+        {
+            try
+            {
+                var asm = typeof(App).Assembly;
+                Stream res = asm.GetManifestResourceStream("cocomemo.ico");
+                if (res == null)
+                {
+                    foreach (var name in asm.GetManifestResourceNames())
+                        if (name.EndsWith("cocomemo.ico", StringComparison.OrdinalIgnoreCase))
+                        {
+                            res = asm.GetManifestResourceStream(name);
+                            break;
+                        }
+                }
+                if (res == null) return null;
+                byte[] bytes;
+                using (res)
+                {
+                    bytes = new byte[res.Length];
+                    int read = 0;
+                    while (read < bytes.Length)
+                    {
+                        int n = res.Read(bytes, read, bytes.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    if (read == 0) return null;
+                    if (read < bytes.Length) Array.Resize(ref bytes, read);
+                }
+                // The Icon reads from this stream for as long as it lives, so keep the MemoryStream (memory only).
+                var source = new MemoryStream(bytes, false);
+                try { return new Icon(source, SystemInformation.SmallIconSize); }
+                catch { source.Dispose(); throw; }
+            }
+            catch { return null; }
         }
 
         Screen CurrentScreen()
