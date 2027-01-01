@@ -20,6 +20,8 @@ namespace CocoMemo
         public bool Floating;                  // true for a detached sticker
         public Action PinRequested, Moved, Resized;
         public bool Resizing { get { return grip.Capture; } }
+        public static int DialogsOpen;      // modal dialogs opened from a checklist row pause auto-close
+        readonly Font pillFont = new Font("맑은 고딕", 7.5f, FontStyle.Bold);
 
         readonly Panel header = new Panel(), body = new Panel();
         readonly FlowLayoutPanel tools = new FlowLayoutPanel();
@@ -409,7 +411,18 @@ namespace CocoMemo
                         pe.Graphics.DrawLine(pen, 0, row.Height - 1, row.Width, row.Height - 1);
                 };
                 var check = new CheckBox { Checked = item.Done, Bounds = new Rectangle(0, S(3), S(20), S(20)) };
-                var box = new Rich { Multiline = false, Tag = item, Bounds = new Rectangle(S(22), S(4), width - S(46), S(21)), BackColor = rows.BackColor };
+                int right = width - S(22);
+                string badgeText; Color badgeFill, badgeInk; bool badgeRepeat;
+                Pill badge = null;
+                if (DueBadge(item, DateTime.Today, out badgeText, out badgeFill, out badgeInk, out badgeRepeat))
+                {
+                    int tw = TextRenderer.MeasureText(badgeText, pillFont).Width;
+                    int bw = tw + S(11) + (badgeRepeat ? S(13) : 0);
+                    badge = new Pill { Caption = badgeText, Fill = badgeFill, InkColor = badgeInk, Repeat = badgeRepeat, Font = pillFont,
+                        Bounds = new Rectangle(right - bw, S(4), bw, S(17)), BackColor = rows.BackColor };
+                    right -= bw + S(2);
+                }
+                var box = new Rich { Multiline = false, Tag = item, Bounds = new Rectangle(S(22), S(4), Math.Max(S(50), right - S(23)), S(21)), BackColor = rows.BackColor };
                 var del = new FlatBtn("✕", 20, FontStyle.Regular) { Location = new Point(width - S(22), S(1)), ForeColor = Color.Gray };
                 box.Load(item.Rtf, item.Text);
                 box.BackColor = rows.BackColor;
@@ -436,12 +449,18 @@ namespace CocoMemo
                 check.CheckedChanged += delegate
                 {
                     item.Done = check.Checked;
+                    if (item.Repeat != RepeatKind.None) item.DoneOn = item.Done ? DateTime.Today : DateTime.MinValue;
                     int start = box.SelectionStart, len = box.SelectionLength;
                     box.SelectAll(); box.SetStyle(FontStyle.Strikeout, item.Done); box.Select(start, len);
                     SaveItem(item, box); Progress();
+                    RefreshBadge(badge, item);
                 };
                 del.Click += delegate { Later(() => Remove(item)); };
+                var itemMenu = ItemMenu(item);
+                box.ContextMenuStrip = itemMenu;
+                row.ContextMenuStrip = itemMenu;
                 row.Controls.Add(check); row.Controls.Add(box); row.Controls.Add(del);
+                if (badge != null) row.Controls.Add(badge);
                 rows.Controls.Add(row);
                 if (i == focus) target = box;
                 y += row.Height;
@@ -480,6 +499,112 @@ namespace CocoMemo
             Memo.Items.RemoveAt(at);
             Touch();
             BuildRows(Math.Max(0, at - 1));
+        }
+
+        // ── checklist due date badge & row menu ──
+        static Color Hex(string h) { return ColorTranslator.FromHtml(h); }
+
+        // Badge text for a checklist item: 오늘 / D-3 / 지남, with repeat glyph when repeating.
+        public static bool DueBadge(Item item, DateTime today, out string text, out Color fill, out Color ink, out bool repeat)
+        {
+            text = ""; fill = Color.Empty; ink = Color.Empty;
+            repeat = item.Repeat != RepeatKind.None;
+            if (item.Due == DateTime.MinValue) return false;
+            today = today.Date;
+            DateTime when;
+            if (item.Repeat == RepeatKind.None)
+            {
+                if (item.Done) return false;
+                when = item.Due.Date;
+            }
+            else
+            {
+                when = Agenda.NextOnOrAfter(item.Due, item.Repeat, today);
+                if (when == DateTime.MaxValue) return false;
+                if (item.Done && item.DoneOn.Date == when)
+                    when = Agenda.NextOnOrAfter(item.Due, item.Repeat, when.AddDays(1));
+                if (when == DateTime.MaxValue) return false;
+            }
+            int days = (int)(when - today).TotalDays;
+            if (days < 0) { text = "지남"; fill = Hex("#F3BFB8"); ink = Hex("#8C2F24"); }
+            else if (days == 0) { text = "오늘"; fill = Hex("#FFD3CB"); ink = Hex("#8B3F33"); }
+            else { text = "D-" + days; fill = Hex("#CFE8FB"); ink = Hex("#245B85"); }
+            return true;
+        }
+
+        void RefreshBadge(Pill badge, Item item)
+        {
+            if (badge == null) return;
+            string text; Color fill, ink; bool repeat;
+            if (!DueBadge(item, DateTime.Today, out text, out fill, out ink, out repeat)) { badge.Visible = false; return; }
+            badge.Visible = true;
+            badge.Caption = text; badge.Fill = fill; badge.InkColor = ink; badge.Repeat = repeat;
+            int tw = TextRenderer.MeasureText(text, pillFont).Width;
+            int bw = tw + S(11) + (repeat ? S(13) : 0);
+            badge.Bounds = new Rectangle(badge.Right - bw, badge.Top, bw, badge.Height);
+            badge.Invalidate();
+        }
+
+        ContextMenuStrip ItemMenu(Item item)
+        {
+            var menu = new ContextMenuStrip();
+            menu.Opening += delegate
+            {
+                if (MenuShown != null) MenuShown(menu);   // tells the app a menu is open, so the panel stays put
+                menu.Items.Clear();
+                string dueLabel = item.Due == DateTime.MinValue ? "마감일 설정..." : "마감일 설정... (" + item.Due.ToString("yyyy-MM-dd") + ")";
+                menu.Items.Add(dueLabel, null, delegate { Later(() => EditDue(item)); });
+                var rep = new ToolStripMenuItem("반복");
+                RepeatKind[] kinds = { RepeatKind.None, RepeatKind.Weekly, RepeatKind.Monthly };
+                string[] kindNames = { "없음", "매주", "매월" };
+                for (int k = 0; k < kinds.Length; k++)
+                {
+                    RepeatKind kind = kinds[k];
+                    var mi = new ToolStripMenuItem(kindNames[k]) { Checked = item.Repeat == kind };
+                    mi.Click += delegate
+                    {
+                        Later(() =>
+                        {
+                            if (kind != RepeatKind.None && item.Due == DateTime.MinValue) item.Due = DateTime.Today;
+                            item.Repeat = kind;
+                            item.DoneOn = DateTime.MinValue;
+                            Touch();
+                            BuildRows(-1);
+                        });
+                    };
+                    rep.DropDownItems.Add(mi);
+                }
+                menu.Items.Add(rep);
+                var clear = new ToolStripMenuItem("지우기") { Enabled = item.Due != DateTime.MinValue || item.Repeat != RepeatKind.None };
+                clear.Click += delegate
+                {
+                    Later(() =>
+                    {
+                        item.Due = DateTime.MinValue;
+                        item.Repeat = RepeatKind.None;
+                        item.DoneOn = DateTime.MinValue;
+                        Touch();
+                        BuildRows(-1);
+                    });
+                };
+                menu.Items.Add(clear);
+            };
+            return menu;
+        }
+
+        void EditDue(Item item)
+        {
+            DialogsOpen++;
+            try
+            {
+                DateTime? d = Dialogs.DueDate(item.Text, item.Due);
+                if (d == null) return;
+                item.Due = d.Value.Date;
+                item.DoneOn = DateTime.MinValue;
+                Touch();
+                BuildRows(-1);
+            }
+            finally { DialogsOpen--; }
         }
 
         void Arrange_()

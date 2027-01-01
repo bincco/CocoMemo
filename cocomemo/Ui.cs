@@ -156,6 +156,30 @@ namespace CocoMemo
                 g.DrawLine(pen, fx, r.Bottom - 1, r.Right - 1, fy);
         }
 
+        // Small circular-arrow glyph used for repeating schedules (no font dependency).
+        public static void DrawRepeat(Graphics g, Rectangle r, Color color)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float w = Math.Max(1f, Math.Max(1, r.Width) * 0.15f);
+            using (var pen = new Pen(color, w))
+            {
+                pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                var box = new RectangleF(r.X + w / 2, r.Y + w / 2, r.Width - w, r.Height - w);
+                if (box.Width <= 0.5f || box.Height <= 0.5f) return;
+                g.DrawArc(pen, box, 30, 285);
+                double a = 315 * Math.PI / 180.0;
+                float cx = box.X + box.Width / 2, cy = box.Y + box.Height / 2;
+                float px = cx + (box.Width / 2) * (float)Math.Cos(a), py = cy + (box.Height / 2) * (float)Math.Sin(a);
+                float tx = -(float)Math.Sin(a), ty = (float)Math.Cos(a);
+                float s = Math.Max(2.5f, r.Width * 0.42f);
+                var tip = new PointF(px + tx * s * 0.9f, py + ty * s * 0.9f);
+                var n = new PointF(-ty, tx);
+                var p1 = new PointF(px + n.X * s * 0.6f, py + n.Y * s * 0.6f);
+                var p2 = new PointF(px - n.X * s * 0.6f, py - n.Y * s * 0.6f);
+                using (var b = new SolidBrush(color)) g.FillPolygon(b, new[] { tip, p1, p2 });
+            }
+        }
+
         // 1px frame around the unfolded memo (윈도우 글래스 / 미니멀 플래너).
         public static void PaintFrame(Graphics g, Rectangle r, int color)
         {
@@ -279,6 +303,40 @@ namespace CocoMemo
             if (TextAlign == ContentAlignment.MiddleLeft) { flags |= TextFormatFlags.Left; area.X += Theme.S(2); }
             else flags |= TextFormatFlags.HorizontalCenter;
             TextRenderer.DrawText(g, Text, Font, area, Enabled ? ForeColor : SystemColors.GrayText, flags);
+        }
+    }
+
+    // Small rounded badge for a checklist item's due date (오늘 / D-3 / 지남) with an optional repeat glyph.
+    class Pill : Control
+    {
+        public string Caption = "";
+        public Color Fill = Color.Gainsboro, InkColor = Color.Gray;
+        public bool Repeat;
+        public Pill()
+        {
+            SetStyle(ControlStyles.Selectable, false);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var r = new Rectangle(0, 0, Width - 1, Height - 1);
+            if (r.Width < 2 || r.Height < 2) return;
+            using (var p = Theme.Round(r, r.Height / 2))
+            using (var b = new SolidBrush(Fill))
+                g.FillPath(b, p);
+            int right = Width;
+            if (Repeat)
+            {
+                int gs = Math.Max(6, Math.Min(Height - 5, 10));
+                var gr = new Rectangle(Width - gs - 4, (Height - gs) / 2, gs, gs);
+                Theme.DrawRepeat(g, gr, InkColor);
+                right = gr.X - 1;
+            }
+            TextRenderer.DrawText(g, Caption, Font, new Rectangle(0, 0, Math.Max(1, right), Height), InkColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
     }
 

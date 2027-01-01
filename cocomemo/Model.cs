@@ -7,7 +7,24 @@ using System.Xml.Serialization;
 
 namespace CocoMemo
 {
-    public class Item { public string Text = ""; public string Rtf = ""; public bool Done; }
+    public enum RepeatKind { None, Weekly, Monthly }
+    public class Item
+    {
+        public string Text = ""; public string Rtf = ""; public bool Done;
+        public DateTime Due;               // MinValue: no due date
+        public RepeatKind Repeat;          // None: one-off
+        public DateTime DoneOn;            // repeating item: the occurrence marked done (MinValue: none)
+    }
+    public class CalendarEvent
+    {
+        public string Id = "";
+        public string Title = "";
+        public DateTime Date;              // MinValue: not set
+        public string Time = "";          // optional "HH:mm" (24h), empty = all-day
+        public int Color = 0;              // 0 하늘, 1 코랄, 2 라벤더
+        public RepeatKind Repeat = RepeatKind.None;
+        public string Note = "";
+    }
     public class Memo
     {
         public string Title = "새 메모";
@@ -50,8 +67,12 @@ namespace CocoMemo
         public LockInfo Lock;
         public List<Sealed> Vault = new List<Sealed>();
         public List<Trashed> Trash = new List<Trashed>();
+        public List<CalendarEvent> Events = new List<CalendarEvent>();
         public int NewKey = 0x60000 | 'N';        // Ctrl+Alt+N  (System.Windows.Forms.Keys value)
         public int SearchKey = 0x60000 | 'F';     // Ctrl+Alt+F
+        public int CalKey = 0x60000 | 'C';        // Ctrl+Alt+C  (desk calendar)
+        public bool CalPinned = true;             // desk calendar always on top
+        public int CalX = int.MinValue, CalY = int.MinValue;   // last desk calendar position
 
         public void PurgeTrash(DateTime now) { Trash.RemoveAll(t => (now - t.At).TotalDays > 30); }
     }
@@ -60,7 +81,7 @@ namespace CocoMemo
     {
         static string AppData { get { return Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData); } }
         public static string Dir = Path.Combine(AppData, "cocomemo");
-        static string FilePath { get { return Path.Combine(Dir, "cocomemo.xml"); } }
+        public static string FilePath { get { return Path.Combine(Dir, "cocomemo.xml"); } }
         static string OldPath { get { return Path.Combine(Path.Combine(AppData, "EdgeMemo"), "memos.xml"); } }  // earlier name
 
         static Data Read(string path)
@@ -74,8 +95,7 @@ namespace CocoMemo
                 {
                     if (File.Exists(p))
                     {
-                        var loaded = Read(p);
-                        if (loaded.Design < 0 || loaded.Design >= Theme.DesignNames.Length) loaded.Design = 0;
+                        var loaded = Normalize(Read(p));
                         return loaded;
                     }
                 }
@@ -84,6 +104,69 @@ namespace CocoMemo
             d.Memos.Add(new Memo { Title = Guide.Title, Body = Guide.Body });
             d.Memos.Add(new Memo { Title = "할 일", Color = 1, IsChecklist = true, Group = "업무" });
             return d;
+        }
+        // Missing or old fields stay at their defaults; only guard against broken lists and values.
+        public static Data Normalize(Data d)
+        {
+            if (d == null) return null;
+            if (d.Memos == null) d.Memos = new List<Memo>();
+            if (d.Vault == null) d.Vault = new List<Sealed>();
+            if (d.Trash == null) d.Trash = new List<Trashed>();
+            if (d.Events == null) d.Events = new List<CalendarEvent>();
+            d.Events.RemoveAll(e => e == null);
+            foreach (var e in d.Events)
+            {
+                if (e.Title == null) e.Title = "";
+                if (e.Time == null) e.Time = "";
+                if (e.Note == null) e.Note = "";
+                if (e.Id == null) e.Id = "";
+            }
+            foreach (var m in d.Memos)
+            {
+                if (m == null) continue;
+                if (m.Items == null) m.Items = new List<Item>();
+                m.Items.RemoveAll(i => i == null);
+                if (m.Title == null) m.Title = "";
+                if (m.Body == null) m.Body = "";
+                if (m.Group == null) m.Group = "";
+            }
+            d.Memos.RemoveAll(m => m == null);
+            if (d.Design < 0 || d.Design >= Theme.DesignNames.Length) d.Design = 0;
+            if (d.TabW <= 0) d.TabW = 84;
+            if (d.TabH <= 0) d.TabH = 23;
+            if (d.PanelW <= 0) d.PanelW = 290;
+            if (d.PanelH <= 0) d.PanelH = 310;
+            return d;
+        }
+        // Write a plain XML backup of the current data (Vault/Lock kept as-is).
+        public static void Export(Data d, string path)
+        {
+            using (var w = new StreamWriter(path, false, new UTF8Encoding(false)))
+                new XmlSerializer(typeof(Data)).Serialize(w, d);
+        }
+        // Null when the file is not a readable CocoMemo backup.
+        public static Data TryImport(string path)
+        {
+            try
+            {
+                using (var r = new StreamReader(path))
+                    return Normalize((Data)new XmlSerializer(typeof(Data)).Deserialize(r));
+            }
+            catch { return null; }
+        }
+        // Replace the live Data object's fields in place so every memo list reference stays valid.
+        public static void CopyInto(Data dst, Data src)
+        {
+            dst.Edge = src.Edge; dst.Offset = src.Offset; dst.Screen = src.Screen ?? "";
+            dst.AutoStart = src.AutoStart; dst.BarOnTop = src.BarOnTop; dst.Design = src.Design;
+            dst.TabW = src.TabW; dst.TabH = src.TabH; dst.PanelW = src.PanelW; dst.PanelH = src.PanelH;
+            dst.Lock = src.Lock;
+            dst.Memos.Clear(); dst.Memos.AddRange(src.Memos);
+            dst.Vault.Clear(); dst.Vault.AddRange(src.Vault);
+            dst.Trash.Clear(); dst.Trash.AddRange(src.Trash);
+            dst.Events.Clear(); dst.Events.AddRange(src.Events);
+            dst.NewKey = src.NewKey; dst.SearchKey = src.SearchKey; dst.CalKey = src.CalKey;
+            dst.CalPinned = src.CalPinned; dst.CalX = src.CalX; dst.CalY = src.CalY;
         }
         public static void Save(Data d)
         {

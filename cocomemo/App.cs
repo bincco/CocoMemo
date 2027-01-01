@@ -11,7 +11,7 @@ using Microsoft.Win32;
 
 namespace CocoMemo
 {
-    enum Kind { Search, New, Memo, Locked, Size }
+    enum Kind { Search, New, Memo, Locked, Size, Calendar }
     class Tab { public Kind Kind; public Memo Memo; public Rectangle Bounds; }
 
     class App : ApplicationContext
@@ -39,6 +39,10 @@ namespace CocoMemo
         readonly Hotkeys hotkeys = new Hotkeys();
         readonly List<AlarmWindow> alarms = new List<AlarmWindow>();
         DateTime alarmChecked;
+        CalendarWindow cal;
+        readonly ToolTip calTip = new ToolTip { ShowAlways = true };
+        bool calTipShown;
+        Font calNumFont;
 
         static int S(int v) { return Theme.S(v); }
 
@@ -47,6 +51,7 @@ namespace CocoMemo
             data = Store.Load();
             Theme.Design = data.Design;
             using (var g = bar.CreateGraphics()) Theme.Scale = g.DpiX / 96f;
+            calNumFont = new Font("맑은 고딕", Math.Max(7.5f, 8f * Theme.Scale), FontStyle.Bold);
 
             panel = new MemoPanel();
             panel.All = data.Memos;
@@ -185,26 +190,40 @@ namespace CocoMemo
             foreach (var m in data.Memos) tabs.Add(new Tab { Kind = Kind.Memo, Memo = m });
             if (data.Vault.Count > 0) tabs.Add(new Tab { Kind = Kind.Locked });
             tabs.Add(new Tab { Kind = Kind.New });
+            var calTab = new Tab { Kind = Kind.Calendar };
+            tabs.Add(calTab);
 
             bool top = data.Edge == Edge.Top;
             int gap = S(3), w = S(data.TabW), h = S(data.TabH), grip = S(13);
+            int calSize = top ? Math.Max(S(18), Math.Min(S(26), S(data.TabH))) : S(26);
+            int calGap = S(7);
+            int lead = calSize + calGap;   // room taken by the mini calendar button before the tabs
             int wide = tabs.FindAll(t => t.Kind == Kind.Memo || t.Kind == Kind.Locked).Count;
             if (wide > 0)
             {
                 // shrink when there are too many to fit
-                if (top) w = Math.Max(S(20), Math.Min(w, (wa.Width - S(data.TabW) - grip - gap * tabs.Count) / wide));
-                else h = Math.Max(S(14), Math.Min(h, (wa.Height - S(data.TabH) - grip - gap * tabs.Count) / wide));
+                if (top) w = Math.Max(S(20), Math.Min(w, (wa.Width - lead - S(data.TabW) - grip - gap * tabs.Count) / wide));
+                else h = Math.Max(S(14), Math.Min(h, (wa.Height - lead - S(data.TabH) - grip - gap * tabs.Count) / wide));
             }
             tabs.Add(new Tab { Kind = Kind.Size });
             // search and new share the first slot, which is as wide as a title tab
             int half = (S(data.TabW) - gap) / 2, headH = S(data.TabH);
-            tabs[0].Bounds = new Rectangle(0, 0, half, headH);
-            var add = tabs.Find(t => t.Kind == Kind.New);
-            add.Bounds = new Rectangle(half + gap, 0, S(data.TabW) - half - gap, headH);
-            int pos = top ? S(data.TabW) + gap : headH + gap;
+            if (top)
+            {
+                calTab.Bounds = new Rectangle(0, (headH - calSize) / 2, calSize, calSize);
+                tabs[0].Bounds = new Rectangle(lead, 0, half, headH);
+                tabs.Find(t => t.Kind == Kind.New).Bounds = new Rectangle(lead + half + gap, 0, S(data.TabW) - half - gap, headH);
+            }
+            else
+            {
+                calTab.Bounds = new Rectangle((S(data.TabW) - calSize) / 2, 0, calSize, calSize);
+                tabs[0].Bounds = new Rectangle(0, lead, half, headH);
+                tabs.Find(t => t.Kind == Kind.New).Bounds = new Rectangle(half + gap, lead, S(data.TabW) - half - gap, headH);
+            }
+            int pos = top ? lead + S(data.TabW) + gap : lead + headH + gap;
             foreach (var t in tabs)
             {
-                if (t.Kind == Kind.Search || t.Kind == Kind.New) continue;
+                if (t.Kind == Kind.Search || t.Kind == Kind.New || t.Kind == Kind.Calendar) continue;
                 bool size = t.Kind == Kind.Size;
                 if (top) { t.Bounds = new Rectangle(pos, 0, size ? grip : w, headH); pos += t.Bounds.Width + gap; }
                 else { t.Bounds = new Rectangle(0, pos, S(data.TabW), size ? grip : h); pos += t.Bounds.Height + gap; }
@@ -222,7 +241,9 @@ namespace CocoMemo
             bar.MinimumSize = Size.Empty;
             bar.Bounds = new Rectangle(x, y, totalW, totalH);
             var region = new Region(Rectangle.Empty);
-            foreach (var t in tabs) using (var p = Theme.Note(t.Bounds, S(8))) region.Union(p);
+            foreach (var t in tabs)
+                using (var p = t.Kind == Kind.Calendar ? Theme.Round(t.Bounds, S(6)) : Theme.Note(t.Bounds, S(8)))
+                    region.Union(p);
             bar.Region = region;
             bar.Invalidate();
         }
@@ -235,6 +256,7 @@ namespace CocoMemo
             foreach (var t in tabs)
             {
                 Rectangle r = t.Bounds;
+                if (t.Kind == Kind.Calendar) { PaintCalButton(g, r); continue; }
                 int color = t.Kind == Kind.Memo ? t.Memo.Color : 0;
                 if (Theme.Design == Theme.Glass)
                 {
@@ -277,6 +299,51 @@ namespace CocoMemo
                     }
                 }
             }
+        }
+
+        // Small square mini-calendar button at the top of the tab bar, showing today's day number.
+        void PaintCalButton(Graphics g, Rectangle r)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool open = cal != null && cal.Visible;
+            bool hot = hover != null && hover.Kind == Kind.Calendar;
+            if (open || hot)
+            {
+                var back = new Rectangle(r.X + 1, r.Y + 1, r.Width - 2, r.Height - 2);
+                if (back.Width > 2 && back.Height > 2)
+                    using (var p = Theme.Round(back, S(7)))
+                    using (var b = new SolidBrush(open ? Color.FromArgb(74, 255, 150, 128) : Theme.Hover))
+                        g.FillPath(b, p);
+            }
+            int pad = S(3);
+            var body = new Rectangle(r.X + pad, r.Y + pad + S(1), r.Width - pad * 2, r.Height - pad * 2 - S(1));
+            if (body.Width < 6 || body.Height < 6) return;
+            int rad = S(4);
+            int hh = Math.Max(S(5), body.Height * 32 / 100);
+            Color head = Theme.Design == Theme.Glass ? ColorTranslator.FromHtml("#8CC4F2")
+                       : Theme.Design == Theme.Planner ? ColorTranslator.FromHtml("#E2B0BC")
+                       : ColorTranslator.FromHtml("#FFA28F");
+            using (var path = Theme.Round(body, rad))
+            {
+                using (var fill = new SolidBrush(Color.FromArgb(255, 253, 247))) g.FillPath(fill, path);
+                var state = g.Save();
+                g.SetClip(path, CombineMode.Intersect);
+                using (var hb = new SolidBrush(head)) g.FillRectangle(hb, body.X, body.Y, body.Width, hh);
+                g.Restore(state);
+                using (var pen = new Pen(Color.FromArgb(220, 180, 160, 140), Math.Max(1f, Theme.Scale)))
+                    g.DrawPath(pen, path);
+            }
+            // two tiny binder loops on the pastel header
+            using (var pen = new Pen(Color.FromArgb(200, 130, 122, 112), Math.Max(1.2f, 1.5f * Theme.Scale)))
+            {
+                int ly = body.Y - S(2), lh = S(5);
+                g.DrawLine(pen, body.X + body.Width / 3, ly, body.X + body.Width / 3, ly + lh);
+                g.DrawLine(pen, body.X + body.Width * 2 / 3, ly, body.X + body.Width * 2 / 3, ly + lh);
+            }
+            string num = DateTime.Today.Day.ToString();
+            var nr = new Rectangle(body.X, body.Y + hh, body.Width, Math.Max(S(6), body.Height - hh));
+            TextRenderer.DrawText(g, num, calNumFont, nr, Theme.Ink,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
 
         Tab TabAt(Point p) { return tabs.Find(t => t.Bounds.Contains(p)); }
@@ -330,12 +397,14 @@ namespace CocoMemo
             string failed = "";
             if (!hotkeys.Set(1, data.NewKey)) failed += " " + Hotkeys.Name(data.NewKey);
             if (!hotkeys.Set(2, data.SearchKey)) failed += " " + Hotkeys.Name(data.SearchKey);
+            if (!hotkeys.Set(3, data.CalKey)) failed += " " + Hotkeys.Name(data.CalKey);
             if (failed.Length > 0) tray.ShowBalloonTip(5000, "단축키를 쓸 수 없습니다", "다른 프로그램이 사용 중입니다:" + failed + "\n'단축키 설정'에서 바꿔 주세요.", ToolTipIcon.Warning);
         }
         void OnHotkey(int id)
         {
             if (busy > 0 || pressed) return;
             if (id == 1) Add(new Memo());
+            else if (id == 3) ToggleCalendar();
             else
             {
                 OpenSearch();
@@ -349,8 +418,8 @@ namespace CocoMemo
             busy++;
             try
             {
-                hotkeys.Clear(1); hotkeys.Clear(2);   // so the keys reach the dialog
-                if (Dialogs.HotkeySettings(ref data.NewKey, ref data.SearchKey)) SaveNow();
+                hotkeys.Clear(1); hotkeys.Clear(2); hotkeys.Clear(3);   // so the keys reach the dialog
+                if (Dialogs.HotkeySettings(ref data.NewKey, ref data.SearchKey, ref data.CalKey)) SaveNow();
                 RegisterKeys();
             }
             finally { busy--; }
@@ -537,14 +606,25 @@ namespace CocoMemo
             DateTime now = DateTime.Now;
             if ((now - dirtySince).TotalMilliseconds > 800) SaveNow();
             if (busy == 0 && Math.Abs((now - alarmChecked).TotalSeconds) >= 1) { alarmChecked = now; CheckAlarms(now); }
-            if (busy > 0 || pressed || panel.Resizing || tray.ContextMenuStrip.Visible || (openMenu != null && openMenu.Visible)) return;
+            if (busy > 0 || pressed || panel.Resizing || MemoPanel.DialogsOpen > 0 || tray.ContextMenuStrip.Visible || (openMenu != null && openMenu.Visible)) return;
 
             Point p = Cursor.Position;
             Point local = new Point(p.X - bar.Left, p.Y - bar.Top);
             Tab over = bar.Bounds.Contains(p) ? TabAt(local) : null;
-            if (!Same(over, hover)) { hover = over; hoverSince = now; }
+            if (!Same(over, hover))
+            {
+                hover = over; hoverSince = now;
+                if (calTipShown) { calTipShown = false; calTip.Hide(bar); }
+                bar.Invalidate();
+            }
+            bool overCal = over != null && over.Kind == Kind.Calendar;
+            if (overCal && !calTipShown && (now - hoverSince).TotalMilliseconds > 420)
+            {
+                calTipShown = true;
+                calTip.Show(CalendarTip(), bar, new Point(over.Bounds.Left, over.Bounds.Bottom + S(4)), 7000);
+            }
             bool typingNow = panel.Visible && (now - panel.LastKey).TotalSeconds < 2;
-            if (over != null && (now - hoverSince).TotalMilliseconds > 180 && !typingNow) Activate(over);
+            if (over != null && over.Kind != Kind.Calendar && (now - hoverSince).TotalMilliseconds > 180 && !typingNow) Activate(over);
 
             if (!panel.Visible) return;
             bool inPanel = panel.Bounds.Contains(p);
@@ -592,7 +672,8 @@ namespace CocoMemo
             if (sizing) { sizing = false; SaveNow(); return; }
             if (dragging) { dragging = false; Snap(Cursor.Position); return; }
             if (pressedTab == null) return;
-            if (pressedTab.Kind == Kind.Locked) { ClosePanel(); bar.BeginInvoke((Action)ShowVault); }
+            if (pressedTab.Kind == Kind.Calendar) { calTipShown = false; calTip.Hide(bar); ToggleCalendar(); }
+            else if (pressedTab.Kind == Kind.Locked) { ClosePanel(); bar.BeginInvoke((Action)ShowVault); }
             else if (pressedTab.Kind == Kind.Memo && pressedTab.Memo.Floating) Front(pressedTab.Memo);
             else if (pressedTab.Kind == Kind.New)
             {
@@ -668,6 +749,7 @@ namespace CocoMemo
                 kv.Value.ApplyTheme();
                 kv.Value.ShowMemo(kv.Key, false, null);
             }
+            if (cal != null) cal.ReloadData();
             SaveNow();
         }
 
@@ -693,6 +775,8 @@ namespace CocoMemo
         {
             menu.Items.Clear();
             AddNewItems(menu);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(cal != null && cal.Visible ? "달력 숨기기" : "달력 열기", null, delegate { bar.BeginInvoke((Action)ToggleCalendar); });
             if (m != null)
             {
                 menu.Items.Add(new ToolStripSeparator());
@@ -751,6 +835,8 @@ namespace CocoMemo
             menu.Items.Add(design);
             menu.Items.Add(new ToolStripSeparator());
             if (data.Trash.Count > 0) menu.Items.Add("휴지통 (" + data.Trash.Count + ")", null, delegate { ClosePanel(); bar.BeginInvoke((Action)ShowTrash); });
+            menu.Items.Add("백업 저장...", null, delegate { bar.BeginInvoke((Action)BackupSave); });
+            menu.Items.Add("백업 불러오기...", null, delegate { bar.BeginInvoke((Action)BackupLoad); });
             menu.Items.Add("단축키 설정", null, delegate { bar.BeginInvoke((Action)HotkeySettings); });
             menu.Items.Add("사용법 보기", null, delegate { bar.BeginInvoke((Action)ShowGuide); });
             var top = new ToolStripMenuItem("다른 창 위에 항상 표시") { Checked = data.BarOnTop };
@@ -886,6 +972,150 @@ namespace CocoMemo
             finally { busy--; }
         }
 
+        // ---- desk calendar ----
+        string CalendarTip()
+        {
+            return Agenda.TodayTip(data, DateTime.Today);
+        }
+
+        void ToggleCalendar()
+        {
+            if (cal == null)
+            {
+                cal = new CalendarWindow(data);
+                cal.Changed = () => { dirtySince = DateTime.Now; bar.Invalidate(); };
+                cal.ArrangeNeeded = () => { Arrange(); dirtySince = DateTime.Now; };
+                cal.OpenMemo = m =>
+                {
+                    if (m == null) return;
+                    if (m.Floating) Front(m);
+                    else { Open(m, null); waitForPointer = true; }
+                };
+                cal.FormClosed += delegate { cal = null; bar.Invalidate(); };
+                cal.Location = CalendarHome(cal.Size);
+                cal.Show();
+            }
+            else if (cal.Visible)
+            {
+                cal.HideWindow();
+            }
+            else
+            {
+                cal.Location = CalendarHome(cal.Size);
+                cal.ShowWindow();
+            }
+            bar.Invalidate();
+            SaveNow();
+        }
+
+        // Remembered position if it is still on a screen; otherwise the centre of the current screen.
+        Point CalendarHome(Size size)
+        {
+            Rectangle wa = CurrentScreen().WorkingArea;
+            if (data.CalX != int.MinValue && data.CalY != int.MinValue)
+            {
+                var box = new Rectangle(new Point(data.CalX, data.CalY), size);
+                if (Array.Exists(Screen.AllScreens, s => s.WorkingArea.IntersectsWith(box))) return box.Location;
+            }
+            return new Point(wa.Left + Math.Max(0, (wa.Width - size.Width) / 2), wa.Top + Math.Max(0, (wa.Height - size.Height) / 2));
+        }
+
+        // ---- backup / restore ----
+        void SyncOpenSealed()
+        {
+            if (openSealed != null && panel.Memo != null)
+            {
+                int i = data.Vault.IndexOf(openSealed);
+                if (i >= 0) data.Vault[i] = openSealed = Vault.Seal(data.Lock, panel.Memo);
+            }
+        }
+
+        void FlushAll()
+        {
+            panel.Flush(true);
+            foreach (var f in floats.Values) f.Flush(true);
+            SyncOpenSealed();
+        }
+
+        void BackupSave()
+        {
+            if (busy > 0) return;
+            busy++;
+            try
+            {
+                FlushAll();
+                using (var dlg = new SaveFileDialog
+                {
+                    Title = "백업 저장", Filter = "코코메모 백업 (*.xml)|*.xml", DefaultExt = "xml",
+                    FileName = "cocomemo-backup-" + DateTime.Now.ToString("yyyyMMdd") + ".xml", OverwritePrompt = true
+                })
+                {
+                    if (dlg.ShowDialog() != DialogResult.OK) return;
+                    try { Store.Export(data, dlg.FileName); }
+                    catch (Exception ex) { MessageBox.Show("백업을 저장하지 못했습니다.\n" + ex.Message, "cocomemo"); return; }
+                    MessageBox.Show("백업을 저장했습니다.\n" + dlg.FileName + "\n메모 " + data.Memos.Count + "개 · 일정 " + data.Events.Count +
+                        "개 · 잠긴 메모 " + data.Vault.Count + "개", "cocomemo");
+                }
+            }
+            finally { busy--; }
+        }
+
+        void BackupLoad()
+        {
+            if (busy > 0) return;
+            busy++;
+            try
+            {
+                using (var dlg = new OpenFileDialog
+                {
+                    Title = "백업 불러오기", Filter = "코코메모 백업 (*.xml)|*.xml|모든 파일 (*.*)|*.*", CheckFileExists = true
+                })
+                {
+                    if (dlg.ShowDialog() != DialogResult.OK) return;
+                    Data loaded = Store.TryImport(dlg.FileName);
+                    if (loaded == null)
+                    {
+                        MessageBox.Show("코코메모 백업 파일이 아니거나 읽을 수 없습니다.\n" + dlg.FileName, "cocomemo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    FlushAll();
+                    string counts = "메모 " + loaded.Memos.Count + "개 · 일정 " + loaded.Events.Count + "개 · 잠긴 메모 " + loaded.Vault.Count + "개 · 휴지통 " + loaded.Trash.Count + "개";
+                    if (MessageBox.Show("현재 내용을 이 백업으로 바꿉니다.\n\n백업 내용: " + counts +
+                        "\n\n지금 내용은 cocomemo.xml.bak 으로 따로 보관한 뒤 바꿉니다. 계속할까요?", "cocomemo",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                    try
+                    {
+                        SaveNow();
+                        if (File.Exists(Store.FilePath)) File.Copy(Store.FilePath, Store.FilePath + ".bak", true);
+                    }
+                    catch { }
+                    Store.CopyInto(data, loaded);
+                    ReloadFromData();
+                    MessageBox.Show("백업을 불러왔습니다.\n메모 " + data.Memos.Count + "개 · 일정 " + data.Events.Count + "개", "cocomemo");
+                }
+            }
+            finally { busy--; }
+        }
+
+        // Refresh every window after the data object's contents were replaced.
+        void ReloadFromData()
+        {
+            openSealed = null;
+            ClosePanel();
+            foreach (var f in new List<MemoPanel>(floats.Values)) { try { f.Hide(); f.Dispose(); } catch { } }
+            floats.Clear();
+            Theme.Design = data.Design;
+            try { bar.Opacity = Theme.FrameOpacity; } catch { }
+            bar.TopMost = data.BarOnTop;
+            SetAutoStart(data.AutoStart);
+            Arrange();
+            RegisterKeys();
+            foreach (var m in data.Memos) if (m.Floating) ShowFloat(m);
+            data.PurgeTrash(DateTime.Now);
+            if (cal != null) cal.ReloadData();
+            SaveNow();
+        }
+
         void CheckUpdate(bool manual)
         {
             Updater.Check(bar, manual, show => { busy++; try { show(); } finally { busy--; } }, () => bar.Close());
@@ -910,11 +1140,7 @@ namespace CocoMemo
             dirtySince = DateTime.MaxValue;
             try
             {
-                if (openSealed != null && panel.Memo != null)
-                {
-                    int i = data.Vault.IndexOf(openSealed);
-                    if (i >= 0) data.Vault[i] = openSealed = Vault.Seal(data.Lock, panel.Memo);
-                }
+                SyncOpenSealed();
                 Store.Save(data);
                 saveWarned = false;
             }
@@ -932,6 +1158,7 @@ namespace CocoMemo
             tick.Stop();
             panel.Flush(true);
             foreach (var f in floats.Values) f.Flush(true);
+            if (cal != null) { cal.CloseForExit(); cal = null; }
             SaveNow();
             tray.Visible = false;
             ExitThread();

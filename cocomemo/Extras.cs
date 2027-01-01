@@ -123,10 +123,10 @@ namespace CocoMemo
         }
 
         // Press the wanted combination inside a box. False on cancel.
-        public static bool HotkeySettings(ref int newKey, ref int searchKey)
+        public static bool HotkeySettings(ref int newKey, ref int searchKey, ref int calKey)
         {
-            int a = newKey, b = searchKey;
-            using (var f = Make("단축키 설정", 320, 160))
+            int a = newKey, b = searchKey, c = calKey;
+            using (var f = Make("단축키 설정", 320, 190))
             {
                 Func<string, int, Func<int>, Action<int>, TextBox> add = (name, y, get, set) =>
                 {
@@ -149,20 +149,44 @@ namespace CocoMemo
                 };
                 add("새 메모", 16, () => a, v => a = v);
                 add("검색", 48, () => b, v => b = v);
+                add("달력", 80, () => c, v => c = v);
                 f.Controls.Add(new Label { Text = "칸을 누르고 Ctrl 또는 Alt와 함께 원하는 키를 누르세요.\n지우려면 Delete", ForeColor = Color.Gray,
-                    Bounds = new Rectangle(Theme.S(16), Theme.S(80), Theme.S(292), Theme.S(36)) });
-                f.AcceptButton = Ok(f, "확인", 138, 122, DialogResult.OK);
-                f.CancelButton = Ok(f, "취소", 224, 122, DialogResult.Cancel);
+                    Bounds = new Rectangle(Theme.S(16), Theme.S(112), Theme.S(292), Theme.S(36)) });
+                f.AcceptButton = Ok(f, "확인", 138, 152, DialogResult.OK);
+                f.CancelButton = Ok(f, "취소", 224, 152, DialogResult.Cancel);
                 f.Shown += delegate { f.Activate(); };
                 while (true)
                 {
                     if (f.ShowDialog() != DialogResult.OK) return false;
-                    if (a == 0 || a != b) break;
-                    MessageBox.Show("두 단축키를 다르게 정해 주세요.", "cocomemo");
+                    int[] keys = { a, b, c };
+                    bool dup = false;
+                    for (int i = 0; i < keys.Length; i++)
+                        for (int j = i + 1; j < keys.Length; j++)
+                            if (keys[i] != 0 && keys[i] == keys[j]) dup = true;
+                    if (!dup) break;
+                    MessageBox.Show("단축키는 서로 다르게 정해 주세요.", "cocomemo");
                 }
             }
-            newKey = a; searchKey = b;
+            newKey = a; searchKey = b; calKey = c;
             return true;
+        }
+
+        // Due date for a checklist item. Null on cancel.
+        public static DateTime? DueDate(string itemText, DateTime current)
+        {
+            DateTime start = current == DateTime.MinValue ? DateTime.Today : current.Date;
+            using (var f = Make("마감일 설정", 300, 132))
+            {
+                var label = new Label { Text = itemText ?? "", UseMnemonic = false, AutoEllipsis = true, Bounds = new Rectangle(Theme.S(16), Theme.S(12), Theme.S(268), Theme.S(22)) };
+                var date = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd (ddd)", Value = start,
+                    Bounds = new Rectangle(Theme.S(16), Theme.S(44), Theme.S(268), Theme.S(26)) };
+                f.Controls.Add(label); f.Controls.Add(date);
+                f.AcceptButton = Ok(f, "확인", 118, 90, DialogResult.OK);
+                f.CancelButton = Ok(f, "취소", 204, 90, DialogResult.Cancel);
+                f.Shown += delegate { f.Activate(); };
+                if (f.ShowDialog() != DialogResult.OK) return null;
+                return date.Value.Date;
+            }
         }
 
         public enum TrashAction { Close, Restore, Delete, Empty }
